@@ -88,7 +88,7 @@ export class ProductStatusDto {
   isActive: boolean;
 }
 
-export class ProductQueryDto {
+class ProductListQueryDto {
   @Transform(trim)
   @IsString()
   @Matches(databaseText)
@@ -103,16 +103,6 @@ export class ProductQueryDto {
   @MaxLength(80)
   category?: string;
 
-  @ValidateIf((_, value: unknown) => value !== undefined)
-  @IsIn(['product', 'service'])
-  type?: 'product' | 'service';
-
-  @IsIn(['all', 'in_stock', 'low_stock', 'out_of_stock'])
-  stock: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock' = 'all';
-
-  @IsIn(['newest', 'price_asc', 'price_desc', 'stock'])
-  sort: 'newest' | 'price_asc' | 'price_desc' | 'stock' = 'newest';
-
   @Transform(integer)
   @IsInt()
   @Min(1)
@@ -124,4 +114,30 @@ export class ProductQueryDto {
   @Min(1)
   @Max(50)
   pageSize = 5;
+}
+
+export class ProductQueryDto extends ProductListQueryDto {
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsIn(['product', 'service'])
+  type?: 'product' | 'service';
+
+  @IsIn(['all', 'in_stock', 'low_stock', 'out_of_stock'])
+  stock: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock' = 'all';
+
+  @IsIn(['newest', 'price_asc', 'price_desc', 'stock'])
+  sort: 'newest' | 'price_asc' | 'price_desc' | 'stock' = 'newest';
+}
+
+export class PublicProductQueryDto extends ProductListQueryDto {
+  override pageSize = 12;
+
+  @IsIn(['all', 'product', 'service'])
+  type: 'all' | 'product' | 'service' = 'product';
+
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsIn(['all', 'dogs', 'cats', 'other'])
+  petType?: ProductDto['petType'];
+
+  @IsIn(['newest', 'price_asc', 'price_desc'])
+  sort: 'newest' | 'price_asc' | 'price_desc' = 'newest';
 }

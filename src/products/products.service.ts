@@ -6,12 +6,24 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { and, asc, count, desc, eq, gt, ilike, lte, or } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  ilike,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service.js';
 import { products, users, vendorProfiles } from '../database/schema.js';
 import type {
   ProductDto,
   ProductQueryDto,
+  PublicProductQueryDto,
   UpdateProductDto,
 } from './product.dto.js';
 import {
@@ -22,6 +34,15 @@ import {
 type Database = NonNullable<DrizzleService['db']>;
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type ProductRow = typeof products.$inferSelect;
+
+const activeVendor = and(
+  eq(vendorProfiles.vendorStatus, 'ACTIVE'),
+  eq(users.isActive, true),
+  eq(users.role, 'VENDOR'),
+);
+
+const containsPattern = (search: string) =>
+  `%${search.replace(/[\\%_]/g, '\\$&')}%`;
 
 @Injectable()
 export class ProductsService {
@@ -36,7 +57,7 @@ export class ProductsService {
     vendorId: string,
     { search, category, type, stock, sort, page, pageSize }: ProductQueryDto,
   ) {
-    const pattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+    const pattern = containsPattern(search);
     const stockCondition = {
       all: undefined,
       in_stock: gt(products.stock, 5),
@@ -105,6 +126,94 @@ export class ProductsService {
     const db = this.db;
     await this.requireActiveVendor(db, vendorId);
     return this.toProduct(await this.findOwned(db, vendorId, id));
+  }
+
+  async listPublic({
+    search,
+    category,
+    type,
+    petType,
+    sort,
+    page,
+    pageSize,
+  }: PublicProductQueryDto) {
+    return this.db.transaction(
+      async (tx) => {
+        const catalog = this.publicCatalog(tx);
+        const pattern = containsPattern(search);
+        const scope = and(
+          type === 'all' ? undefined : eq(catalog.type, type),
+          petType && petType !== 'all'
+            ? or(eq(catalog.petType, petType), eq(catalog.petType, 'all'))
+            : undefined,
+        );
+        const filters = and(
+          scope,
+          category === undefined ? undefined : eq(catalog.category, category),
+          search
+            ? or(
+                ilike(catalog.name, pattern),
+                ilike(catalog.subtitle, pattern),
+                ilike(catalog.description, pattern),
+                ilike(catalog.category, pattern),
+              )
+            : undefined,
+        );
+        const order = {
+          newest: [],
+          price_asc: [asc(catalog.priceCents)],
+          price_desc: [desc(catalog.priceCents)],
+        }[sort];
+        const [{ total }] = await tx
+          .select({ total: count() })
+          .from(catalog)
+          .where(filters);
+        const currentPage = Math.min(
+          page,
+          Math.max(1, Math.ceil(total / pageSize)),
+        );
+        const rows = await tx
+          .select({
+            id: catalog.id,
+            name: catalog.name,
+            subtitle: catalog.subtitle,
+            type: catalog.type,
+            category: catalog.category,
+            priceCents: catalog.priceCents,
+            imagePath: catalog.imagePath,
+            inStock: catalog.inStock,
+            sellerName: catalog.sellerName,
+          })
+          .from(catalog)
+          .where(filters)
+          .orderBy(...order, desc(catalog.createdAt), desc(catalog.id))
+          .limit(pageSize)
+          .offset((currentPage - 1) * pageSize);
+        const categories = await tx
+          .selectDistinct({ category: catalog.category })
+          .from(catalog)
+          .where(scope)
+          .orderBy(asc(catalog.category));
+
+        return {
+          items: rows.map((row) => this.withImageUrl(row)),
+          categories: categories.map((row) => row.category),
+          total,
+          page: currentPage,
+          pageSize,
+        };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+  }
+
+  async getPublic(id: string) {
+    const db = this.db;
+    const catalog = this.publicCatalog(db);
+    const [row] = await db.select().from(catalog).where(eq(catalog.id, id));
+    if (!row) throw new NotFoundException('Product not found.');
+    const { createdAt: _createdAt, ...detail } = row;
+    return this.withImageUrl(detail);
   }
 
   async create(vendorId: string, body: ProductDto, image?: ProductImage) {
@@ -233,6 +342,29 @@ export class ProductsService {
     return this.drizzle.db;
   }
 
+  private publicCatalog(db: Database | Transaction) {
+    return db
+      .select({
+        id: products.id,
+        name: products.name,
+        subtitle: products.subtitle,
+        description: products.description,
+        type: products.type,
+        category: products.category,
+        petType: products.petType,
+        priceCents: products.priceCents,
+        imagePath: products.imagePath,
+        inStock: sql<boolean>`${products.stock} > 0`.as('in_stock'),
+        sellerName: vendorProfiles.storeName,
+        createdAt: products.createdAt,
+      })
+      .from(products)
+      .innerJoin(vendorProfiles, eq(vendorProfiles.userId, products.vendorId))
+      .innerJoin(users, eq(users.id, vendorProfiles.userId))
+      .where(and(eq(products.isActive, true), activeVendor))
+      .as('public_catalog');
+  }
+
   private async requireActiveVendor(
     db: Database | Transaction,
     vendorId: string,
@@ -242,14 +374,7 @@ export class ProductsService {
       .select({ id: vendorProfiles.userId })
       .from(vendorProfiles)
       .innerJoin(users, eq(users.id, vendorProfiles.userId))
-      .where(
-        and(
-          eq(vendorProfiles.userId, vendorId),
-          eq(vendorProfiles.vendorStatus, 'ACTIVE'),
-          eq(users.isActive, true),
-          eq(users.role, 'VENDOR'),
-        ),
-      );
+      .where(and(eq(vendorProfiles.userId, vendorId), activeVendor));
 
     const [vendor] = await (lock
       ? query.for('update', { of: vendorProfiles })
@@ -287,6 +412,13 @@ export class ProductsService {
   }
 
   private toProduct({ vendorId: _vendorId, imagePath, ...row }: ProductRow) {
+    return this.withImageUrl({ ...row, imagePath });
+  }
+
+  private withImageUrl<T extends { imagePath: string | null }>({
+    imagePath,
+    ...row
+  }: T) {
     return {
       ...row,
       imageUrl: imagePath ? this.storage.publicUrl(imagePath) : null,
