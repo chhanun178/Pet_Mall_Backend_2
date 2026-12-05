@@ -313,18 +313,39 @@ describe('Pet Mall Auth (e2e)', () => {
       .set('Cookie', rotatedRes.headers['set-cookie'])
       .expect(401);
 
-    // 10 invalid attempts for a target email succeed with 401; 11th triggers 429
-    for (let i = 0; i < 10; i++) {
+    // 5 invalid attempts for a target email return 401; the account is then locked (429),
+    // whether or not the account exists (no enumeration).
+    for (let i = 0; i < 5; i++) {
       await request(app.getHttpServer())
         .post('/api/v1/auth/login')
         .send({ email: 'bruteforce.target@example.com', password: 'WrongPassword1!' })
         .expect(401);
     }
 
-    await request(app.getHttpServer())
+    const locked = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ email: 'bruteforce.target@example.com', password: 'WrongPassword1!' })
       .expect(429);
+    expect(locked.body.message).toMatch(/Too many failed sign-in attempts/);
+  });
+
+  it('rejects cookie-authenticated requests from foreign origins (CSRF)', async () => {
+    const loginRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: 'customer@petmall.com', password: 'PetLover2026!' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .set('Origin', 'https://evil.example')
+      .set('Cookie', loginRes.headers['set-cookie'])
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .set('Origin', 'http://localhost:3000')
+      .set('Cookie', loginRes.headers['set-cookie'])
+      .expect(200);
   });
 
   it('resets password via email OTP without leaking account existence and revokes active sessions', async () => {

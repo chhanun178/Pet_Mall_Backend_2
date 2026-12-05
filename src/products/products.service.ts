@@ -381,6 +381,36 @@ export class ProductsService {
     return this.withImageUrl(detail);
   }
 
+  /**
+   * Resolves the seller of a publicly listed product, or null when the product
+   * is hidden, missing, or belongs to a vendor who cannot trade.
+   */
+  async findPublicSeller(
+    productId: string,
+  ): Promise<{ vendorId: string; productId: string } | null> {
+    if (this.isMemoryMode) {
+      const row = this.memoryProducts.get(productId);
+      if (!row?.isActive) return null;
+      const vendor = await this.authRepo.findUserById(row.vendorId);
+      if (
+        !vendor?.isActive ||
+        vendor.role !== 'VENDOR' ||
+        vendor.vendorProfile?.vendorStatus !== 'ACTIVE'
+      ) {
+        return null;
+      }
+      return { vendorId: row.vendorId, productId: row.id };
+    }
+
+    const [row] = await this.db
+      .select({ vendorId: products.vendorId, productId: products.id })
+      .from(products)
+      .innerJoin(vendorProfiles, eq(vendorProfiles.userId, products.vendorId))
+      .innerJoin(users, eq(users.id, vendorProfiles.userId))
+      .where(and(eq(products.id, productId), eq(products.isActive, true), activeVendor));
+    return row ?? null;
+  }
+
   async create(vendorId: string, body: ProductDto, image?: ProductImage) {
     if (this.isMemoryMode) {
       await this.requireActiveVendorInMemory(vendorId);

@@ -1,5 +1,5 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service.js';
 import {
   customerProfiles,
@@ -11,6 +11,7 @@ import {
 import type { SafeUser } from './auth.types.js';
 
 export type AuthProvider = 'LOCAL' | 'GOOGLE';
+const OTP_ATTEMPTS_EXHAUSTED = Number.MAX_SAFE_INTEGER;
 export type OtpPurpose = 'EMAIL_VERIFICATION' | 'PASSWORD_RESET';
 
 export interface StoredUser extends SafeUser {
@@ -251,17 +252,14 @@ export class AuthRepository {
       return 1;
     }
 
-    const current = await this.drizzle.db.query.emailOtpCodes.findFirst({
-      where: eq(emailOtpCodes.id, otpId),
-    });
-    const nextAttempts = (current?.attempts ?? 0) + 1;
-
-    await this.drizzle.db
+    // Atomic increment: concurrent guesses cannot share one attempt slot.
+    const [row] = await this.drizzle.db
       .update(emailOtpCodes)
-      .set({ attempts: nextAttempts })
-      .where(eq(emailOtpCodes.id, otpId));
+      .set({ attempts: sql`${emailOtpCodes.attempts} + 1` })
+      .where(eq(emailOtpCodes.id, otpId))
+      .returning({ attempts: emailOtpCodes.attempts });
 
-    return nextAttempts;
+    return row?.attempts ?? OTP_ATTEMPTS_EXHAUSTED;
   }
 
   async consumeOtpAndVerifyEmail(otpId: string, userId: string): Promise<void> {

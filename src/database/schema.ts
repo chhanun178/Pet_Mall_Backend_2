@@ -7,6 +7,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import type {
@@ -169,6 +170,73 @@ export const emailOtpCodes = pgTable(
   ],
 );
 
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    vendorId: uuid('vendor_id')
+      .notNull()
+      .references(() => vendorProfiles.userId, { onDelete: 'cascade' }),
+    productId: uuid('product_id').references(() => products.id, {
+      onDelete: 'set null',
+    }),
+    customerLastReadAt: timestamp('customer_last_read_at', {
+      withTimezone: true,
+    }),
+    vendorLastReadAt: timestamp('vendor_last_read_at', { withTimezone: true }),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_conversations_customer_vendor').on(
+      table.customerId,
+      table.vendorId,
+    ),
+    index('idx_conversations_customer_recent').on(
+      table.customerId,
+      table.lastMessageAt.desc(),
+    ),
+    index('idx_conversations_vendor_recent').on(
+      table.vendorId,
+      table.lastMessageAt.desc(),
+    ),
+  ],
+);
+
+export const messages = pgTable(
+  'messages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    senderId: uuid('sender_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_messages_conversation_created').on(
+      table.conversationId,
+      table.createdAt,
+    ),
+    check(
+      'messages_body_length_check',
+      sql`char_length(${table.body}) between 1 and 2000`,
+    ),
+  ],
+);
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   customerProfile: one(customerProfiles, {
     fields: [users.id],
@@ -223,6 +291,8 @@ export const schema = {
   products,
   refreshSessions,
   emailOtpCodes,
+  conversations,
+  messages,
   usersRelations,
   customerProfilesRelations,
   vendorProfilesRelations,
