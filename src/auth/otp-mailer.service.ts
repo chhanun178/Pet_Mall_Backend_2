@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import nodemailer, { type Transporter } from 'nodemailer';
 
 @Injectable()
@@ -69,6 +69,13 @@ export class OtpMailerService {
     devTag: string;
   }): Promise<void> {
     if (!this.transporter) {
+      if (process.env.NODE_ENV === 'production') {
+        // Never write live verification / reset codes to production logs.
+        this.logger.error('SMTP is not configured; cannot deliver OTP email.');
+        throw new ServiceUnavailableException(
+          'Email delivery is temporarily unavailable. Please try again later.',
+        );
+      }
       if (process.env.NODE_ENV !== 'test') {
         this.logger.log(
           `[${params.devTag}] Code for ${params.email}: ${params.otp} (expires in 10m)`,

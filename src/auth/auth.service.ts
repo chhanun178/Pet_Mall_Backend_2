@@ -29,34 +29,34 @@ import type {
   VerifyOtpDto,
 } from './dto/auth.dto.js';
 import { OtpMailerService } from './otp-mailer.service.js';
+import {
+  JWT_AUDIENCE,
+  JWT_ISSUER,
+  isProduction,
+  jwtSecret,
+} from '../security/security.config.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class AuthService implements OnModuleInit {
   private getAccessSecret(): string {
-    const secret = process.env.JWT_ACCESS_SECRET?.trim();
-    if (secret && !secret.includes('replace-with-')) {
-      return secret;
-    }
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('JWT_ACCESS_SECRET must be configured in production');
-    }
-    return 'dev-pet-mall-access-secret-change-me';
+    return jwtSecret('access');
   }
 
   private getRefreshSecret(): string {
-    const secret = process.env.JWT_REFRESH_SECRET?.trim();
-    if (secret && !secret.includes('replace-with-')) {
-      return secret;
-    }
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('JWT_REFRESH_SECRET must be configured in production');
-    }
-    return 'dev-pet-mall-refresh-secret-change-me';
+    return jwtSecret('refresh');
   }
+
+  /** Failed password attempts per email, for account-level lockout. */
+  private readonly failedLogins = new Map<string, { count: number; firstAt: number }>();
+
+  /** bcrypt hash compared against when no user exists, so timing does not reveal accounts. */
+  private readonly dummyPasswordHash = bcrypt.hashSync(crypto.randomUUID(), 12);
 
   private readonly refreshDays = Number(process.env.JWT_REFRESH_EXPIRES_DAYS || 7);
 
@@ -103,6 +103,13 @@ export class AuthService implements OnModuleInit {
   }
 
   private async seedDemoAccounts(): Promise<void> {
+    // Demo accounts have publicly known passwords (including an ADMIN):
+    // never create them in production unless explicitly requested.
+    const optIn = process.env.SEED_DEMO_ACCOUNTS?.trim().toLowerCase();
+    if (optIn === 'false' || (isProduction() && optIn !== 'true')) {
+      return;
+    }
+
     const custHash = bcrypt.hashSync('PetLover2026!', 10);
     const vendHash = bcrypt.hashSync('VendorPass2026!', 10);
     const adminHash = bcrypt.hashSync('AdminPass2026!', 10);
@@ -252,6 +259,8 @@ export class AuthService implements OnModuleInit {
     const accessToken = jwt.sign(accessPayload, this.getAccessSecret(), {
       expiresIn: '15m',
       algorithm: 'HS256',
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
     });
 
     const refreshPayload: RefreshTokenPayload = {
@@ -262,6 +271,7 @@ export class AuthService implements OnModuleInit {
     const refreshToken = jwt.sign(refreshPayload, this.getRefreshSecret(), {
       expiresIn: `${this.refreshDays}d`,
       algorithm: 'HS256',
+      issuer: JWT_ISSUER,
     });
 
     const expiresAt = new Date(Date.now() + this.refreshDays * 24 * 60 * 60 * 1000);
@@ -404,6 +414,7 @@ export class AuthService implements OnModuleInit {
     const newHash = await bcrypt.hash(dto.newPassword, 12);
 
     await this.repo.consumeOtpAndResetPassword(otpRecord.id, user.id, newHash);
+    this.failedLogins.delete(email);
 
     return {
       message: 'Password updated successfully. Please sign in with your new password.',
@@ -434,7 +445,7 @@ export class AuthService implements OnModuleInit {
       vendorProfile: {
         ownerName: dto.ownerName.trim(),
         storeName: dto.storeName.trim(),
-        storeSlug: `${slugBase}-${Math.floor(1000 + Math.random() * 9000)}`,
+        storeSlug: `${slugBase || 'store'}-${crypto.randomInt(1000, 10000)}`,
         businessCategory: dto.businessCategory,
         taxOrLicenseId: dto.taxOrLicenseId.trim(),
         vendorStatus: 'ACTIVE',
@@ -447,21 +458,25 @@ export class AuthService implements OnModuleInit {
 
   async login(dto: LoginDto) {
     const email = dto.email.toLowerCase().trim();
+    this.assertNotLockedOut(email);
+
     const user = await this.repo.findUserByEmail(email);
-    if (!user || !user.isActive) {
+    // Always run bcrypt so response time is the same whether or not the account exists.
+    const valid = await bcrypt.compare(
+      dto.password,
+      user?.passwordHash ?? this.dummyPasswordHash,
+    );
+
+    if (!user || !user.isActive || !valid) {
+      if (user?.isActive && !user.passwordHash) {
+        throw new UnauthorizedException(
+          'This account uses Google Sign-In. Please click Continue with Google.',
+        );
+      }
+      this.recordFailedLogin(email);
       throw new UnauthorizedException('Invalid email or password');
     }
-
-    if (!user.passwordHash) {
-      throw new UnauthorizedException(
-        'This account uses Google Sign-In. Please click Continue with Google.',
-      );
-    }
-
-    const valid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!valid) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
+    this.failedLogins.delete(email);
 
     if (dto.expectedRole && user.role !== dto.expectedRole) {
       throw new ForbiddenException(
@@ -492,6 +507,38 @@ export class AuthService implements OnModuleInit {
 
     const tokens = await this.issueTokens(user);
     return { user: this.toSafeUser(user), ...tokens };
+  }
+
+  private assertNotLockedOut(email: string): void {
+    const entry = this.failedLogins.get(email);
+    if (!entry) return;
+    const elapsed = Date.now() - entry.firstAt;
+    if (elapsed >= LOGIN_LOCKOUT_MS) {
+      this.failedLogins.delete(email);
+      return;
+    }
+    if (entry.count >= LOGIN_MAX_FAILURES) {
+      const minutes = Math.ceil((LOGIN_LOCKOUT_MS - elapsed) / 60_000);
+      throw new HttpException(
+        `Too many failed sign-in attempts. Try again in ${minutes} minute(s) or reset your password.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private recordFailedLogin(email: string): void {
+    const now = Date.now();
+    const entry = this.failedLogins.get(email);
+    if (!entry || now - entry.firstAt >= LOGIN_LOCKOUT_MS) {
+      this.failedLogins.set(email, { count: 1, firstAt: now });
+    } else {
+      entry.count += 1;
+    }
+    if (this.failedLogins.size > 10_000) {
+      for (const [key, value] of this.failedLogins) {
+        if (now - value.firstAt >= LOGIN_LOCKOUT_MS) this.failedLogins.delete(key);
+      }
+    }
   }
 
   async authenticateWithGoogleCode(code: string) {
@@ -563,6 +610,7 @@ export class AuthService implements OnModuleInit {
     try {
       payload = jwt.verify(rawRefreshToken, this.getRefreshSecret(), {
         algorithms: ['HS256'],
+        issuer: JWT_ISSUER,
       }) as RefreshTokenPayload;
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');

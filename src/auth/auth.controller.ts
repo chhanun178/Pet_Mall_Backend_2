@@ -31,6 +31,11 @@ import {
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { AuthRateLimitGuard, RateLimit } from './guards/rate-limit.guard.js';
 import { RolesGuard } from './guards/roles.guard.js';
+import {
+  cookieSameSite,
+  primaryFrontendUrl,
+  secureCookies,
+} from '../security/security.config.js';
 
 const REFRESH_COOKIE_NAME = 'pm_refresh_token';
 const OAUTH_STATE_COOKIE_NAME = 'pm_oauth_state';
@@ -44,16 +49,22 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   private getFrontendUrl(): string {
-    return (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+    return primaryFrontendUrl();
+  }
+
+  private cookieOptions() {
+    return {
+      httpOnly: true,
+      secure: secureCookies(),
+      sameSite: cookieSameSite(),
+      path: '/api/v1/auth',
+    } as const;
   }
 
   private setRefreshCookie(res: Response, refreshToken: string): void {
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/api/v1/auth',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      ...this.cookieOptions(),
+      maxAge: Number(process.env.JWT_REFRESH_EXPIRES_DAYS || 7) * 24 * 60 * 60 * 1000,
     });
   }
 
@@ -125,10 +136,9 @@ export class AuthController {
 
     const state = crypto.randomBytes(24).toString('hex');
     res.cookie(OAUTH_STATE_COOKIE_NAME, state, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      ...this.cookieOptions(),
+      // The OAuth callback is a top-level cross-site navigation from Google.
       sameSite: 'lax',
-      path: '/api/v1/auth',
       maxAge: 10 * 60 * 1000,
     });
 
@@ -146,13 +156,19 @@ export class AuthController {
     const frontendUrl = this.getFrontendUrl();
     const expectedState = req.cookies?.[OAUTH_STATE_COOKIE_NAME] as string | undefined;
 
-    res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/api/v1/auth' });
+    res.clearCookie(OAUTH_STATE_COOKIE_NAME, { ...this.cookieOptions(), sameSite: 'lax' });
 
     if (oauthError) {
       return res.redirect(`${frontendUrl}/auth/login?error=google_cancelled`);
     }
 
-    if (!code || !state || !expectedState || state !== expectedState) {
+    if (
+      !code ||
+      !state ||
+      !expectedState ||
+      state.length !== expectedState.length ||
+      !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(expectedState))
+    ) {
       return res.redirect(`${frontendUrl}/auth/login?error=google_state_invalid`);
     }
 
@@ -170,6 +186,8 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @UseGuards(AuthRateLimitGuard)
+  @RateLimit(30, 60)
   @HttpCode(HttpStatus.OK)
   async refresh(
     @Req() req: Request,
@@ -183,11 +201,13 @@ export class AuthController {
   }
 
   @Post('logout')
+  @UseGuards(AuthRateLimitGuard)
+  @RateLimit(30, 60)
   @HttpCode(HttpStatus.OK)
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const rawToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
     await this.authService.logout(rawToken);
-    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+    res.clearCookie(REFRESH_COOKIE_NAME, this.cookieOptions());
     return { message: 'Signed out successfully' };
   }
 
