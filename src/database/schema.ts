@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -244,6 +245,119 @@ export const messages = pgTable(
   ],
 );
 
+// --- Cart & Favorites (customer shopping, server-authoritative) ---------------
+// Prices are never stored here: totals always use the live products.price_cents.
+
+export const coupons = pgTable(
+  'coupons',
+  {
+    code: text('code').primaryKey(),
+    description: text('description').notNull().default(''),
+    discountType: text('discount_type').$type<'PERCENT' | 'FIXED'>().notNull(),
+    percentOff: integer('percent_off'),
+    amountOffCents: integer('amount_off_cents'),
+    minSubtotalCents: integer('min_subtotal_cents').notNull().default(0),
+    maxDiscountCents: integer('max_discount_cents'),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check('coupons_code_check', sql`${table.code} ~ '^[A-Z0-9_-]{3,30}$'`),
+    check(
+      'coupons_discount_check',
+      sql`(${table.discountType} = 'PERCENT' and ${table.percentOff} between 1 and 100 and ${table.amountOffCents} is null)
+        or (${table.discountType} = 'FIXED' and ${table.amountOffCents} between 1 and 99999999 and ${table.percentOff} is null)`,
+    ),
+    check('coupons_min_subtotal_check', sql`${table.minSubtotalCents} >= 0`),
+    check(
+      'coupons_max_discount_check',
+      sql`${table.maxDiscountCents} is null or ${table.maxDiscountCents} > 0`,
+    ),
+  ],
+);
+
+export const customerCarts = pgTable(
+  'customer_carts',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    couponCode: text('coupon_code').references(() => coupons.code, {
+      onDelete: 'set null',
+      onUpdate: 'cascade',
+    }),
+    fulfillment: text('fulfillment')
+      .$type<'courier' | 'pickup'>()
+      .notNull()
+      .default('courier'),
+    notes: text('notes').notNull().default(''),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'customer_carts_fulfillment_check',
+      sql`${table.fulfillment} in ('courier', 'pickup')`,
+    ),
+    check('customer_carts_notes_check', sql`char_length(${table.notes}) <= 300`),
+  ],
+);
+
+export const cartItems = pgTable(
+  'cart_items',
+  {
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+    savedForLater: boolean('saved_for_later').notNull().default(false),
+    petId: text('pet_id').notNull().default('unassigned'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.customerId, table.productId] }),
+    index('idx_cart_items_product').on(table.productId),
+    check('cart_items_quantity_check', sql`${table.quantity} between 1 and 10`),
+    check('cart_items_pet_id_check', sql`char_length(${table.petId}) between 1 and 40`),
+  ],
+);
+
+export const favorites = pgTable(
+  'favorites',
+  {
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.customerId, table.productId] }),
+    index('idx_favorites_customer_created').on(
+      table.customerId,
+      table.createdAt.desc(),
+    ),
+    index('idx_favorites_product').on(table.productId),
+  ],
+);
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   customerProfile: one(customerProfiles, {
     fields: [users.id],
@@ -301,6 +415,10 @@ export const schema = {
   emailOtpCodes,
   conversations,
   messages,
+  coupons,
+  customerCarts,
+  cartItems,
+  favorites,
   usersRelations,
   customerProfilesRelations,
   vendorProfilesRelations,
