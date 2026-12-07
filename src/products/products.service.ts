@@ -15,6 +15,7 @@ import {
   eq,
   gt,
   ilike,
+  inArray,
   lte,
   or,
   sql,
@@ -36,6 +37,23 @@ import {
 type Database = NonNullable<DrizzleService['db']>;
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type ProductRow = typeof products.$inferSelect;
+
+/** Live product fields the customer Cart and Favorites need (see findShoppable). */
+export interface ShoppableProduct {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  type: 'product' | 'service';
+  category: string;
+  petType: 'all' | 'dogs' | 'cats' | 'other';
+  priceCents: number;
+  stock: number;
+  imageUrl: string | null;
+  sellerName: string;
+  sellerSlug: string;
+  isListed: boolean;
+}
 
 const activeVendor = and(
   eq(vendorProfiles.vendorStatus, 'ACTIVE'),
@@ -447,6 +465,89 @@ export class ProductsService {
       .innerJoin(users, eq(users.id, vendorProfiles.userId))
       .where(and(eq(products.id, productId), eq(products.isActive, true), activeVendor));
     return row ?? null;
+  }
+
+  /**
+   * Live product data for the customer Cart and Favorites (read-only).
+   * Returns every requested product that still exists, including hidden ones,
+   * so callers can explain why a saved item is unavailable. `isListed` is the
+   * same rule as the public catalog: active product sold by an active vendor.
+   */
+  async findShoppable(ids: string[]): Promise<Map<string, ShoppableProduct>> {
+    const unique = [...new Set(ids)];
+    const found = new Map<string, ShoppableProduct>();
+    if (!unique.length) return found;
+
+    if (this.isMemoryMode) {
+      const demo = await this.authRepo.findUserByEmail('partner@happypaws.shop');
+      if (demo?.isActive && demo.vendorProfile?.vendorStatus === 'ACTIVE') {
+        await this.requireActiveVendorInMemory(demo.id);
+      }
+      for (const id of unique) {
+        const row = this.memoryProducts.get(id);
+        if (!row) continue;
+        const seller = await this.authRepo.findUserById(row.vendorId);
+        const sellerActive = Boolean(
+          seller?.isActive &&
+            seller.role === 'VENDOR' &&
+            seller.vendorProfile?.vendorStatus === 'ACTIVE',
+        );
+        found.set(id, {
+          id: row.id,
+          name: row.name,
+          subtitle: row.subtitle,
+          description: row.description,
+          type: row.type,
+          category: row.category,
+          petType: row.petType,
+          priceCents: row.priceCents,
+          stock: row.stock,
+          imageUrl: row.imagePath ? this.storage.publicUrl(row.imagePath) : null,
+          sellerName: seller?.vendorProfile?.storeName ?? '',
+          sellerSlug: seller?.vendorProfile?.storeSlug ?? '',
+          isListed: row.isActive && sellerActive,
+        });
+      }
+      return found;
+    }
+
+    const rows = await this.db
+      .select({
+        id: products.id,
+        name: products.name,
+        subtitle: products.subtitle,
+        description: products.description,
+        type: products.type,
+        category: products.category,
+        petType: products.petType,
+        priceCents: products.priceCents,
+        stock: products.stock,
+        imagePath: products.imagePath,
+        isActive: products.isActive,
+        sellerName: vendorProfiles.storeName,
+        sellerSlug: vendorProfiles.storeSlug,
+        vendorStatus: vendorProfiles.vendorStatus,
+        vendorUserActive: users.isActive,
+        vendorRole: users.role,
+      })
+      .from(products)
+      .innerJoin(vendorProfiles, eq(vendorProfiles.userId, products.vendorId))
+      .innerJoin(users, eq(users.id, vendorProfiles.userId))
+      .where(inArray(products.id, unique));
+
+    for (const row of rows) {
+      const { imagePath, isActive, vendorStatus, vendorUserActive, vendorRole, ...rest } = row;
+      found.set(row.id, {
+        ...rest,
+        imageUrl: imagePath ? this.storage.publicUrl(imagePath) : null,
+        isListed:
+          isActive &&
+          vendorStatus === 'ACTIVE' &&
+          vendorUserActive &&
+          vendorRole === 'VENDOR',
+      });
+    }
+    return found;
   }
 
   async create(vendorId: string, body: ProductDto, image?: ProductImage) {

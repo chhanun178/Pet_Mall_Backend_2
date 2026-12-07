@@ -166,6 +166,7 @@ npm run dev          # Runs on http://localhost:3000
   - Register: `/auth/register` (or `/register`)
   - Visitors can browse the marketplace at `/` or `/marketplace`. Saving a cart or wishlist change prompts customer registration or sign-in and resumes that change after authentication.
   - Apply `supabase/migrations/005_customer_shopping_states.sql` for account-backed shopping data.
+  - Apply `supabase/migrations/006_cart_and_favorites.sql` for the Cart & Favorites API (see `docs/CART_FAVORITES_BACKEND.md`).
   - Profile: `/profile`
 - **Vendor Partner Portal (Desktop-Only UI `>= 1024px`, Login-Only):**
   - Login: `/auth/login` → **Vendor Partner** tab (public vendor registration is intentionally disabled; accounts are provisioned by Pet Mall Admin via `POST /api/v1/auth/admin/vendors`).
