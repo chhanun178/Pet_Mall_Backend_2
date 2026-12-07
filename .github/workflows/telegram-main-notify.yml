@@ -1,0 +1,80 @@
+name: Telegram notify on main
+
+# Notifies the "Cloud Computing - Pet Mall" Telegram group when code lands on main
+# (direct pushes and merged pull requests). Other branches never notify.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send Telegram message
+        env:
+          # Secrets and commit data are passed as environment variables only,
+          # so untrusted text (commit messages) is never pasted into the script.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_FULL: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          PUSHER: ${{ github.event.pusher.name || github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_URL: ${{ github.event.head_commit.url }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TELEGRAM_BOT_TOKEN}" ] || [ -z "${TELEGRAM_CHAT_ID}" ]; then
+            echo "::error::Missing secret TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+          # Escape text for Telegram HTML parse mode.
+          # (sed, not ${s//</&lt;}: in bash 5.2+ a bare & in a replacement means "the match")
+          escape_html() {
+            printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+          }
+
+          message="${COMMIT_MESSAGE:-(no commit message)}"
+          # Telegram allows 4096 characters per message; keep room for the header.
+          if [ "${#message}" -gt 3000 ]; then
+            message="${message:0:3000}…"
+          fi
+          url="${COMMIT_URL:-${SERVER_URL}/${REPO_FULL}/commit/${COMMIT_SHA}}"
+          short_sha="${COMMIT_SHA:0:7}"
+
+          text="🐾 <b>PETMALL GITHUB NOTIFICATION</b>
+
+          <b>Repository:</b> $(escape_html "$REPO_NAME")
+          <b>Branch:</b> main
+          <b>Pushed by:</b> $(escape_html "$PUSHER")
+          <b>Commit:</b> <code>${short_sha}</code>
+
+          <b>Message:</b>
+          $(escape_html "$message")
+
+          <b>Commit URL:</b> <a href=\"$(escape_html "$url")\">$(escape_html "$url")</a>"
+
+          # The token stays inside the URL argument and is never echoed; GitHub also masks it.
+          response="$(curl --silent --show-error --max-time 20 \
+            --request POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${text}" \
+            --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "disable_web_page_preview=true")" || {
+              echo "::error::Could not reach the Telegram API."
+              exit 1
+            }
+
+          if [ "$(printf '%s' "$response" | jq -r '.ok')" != "true" ]; then
+            echo "::error::Telegram rejected the message: $(printf '%s' "$response" | jq -r '.description // "unknown error"')"
+            exit 1
+          fi
+          echo "Telegram notification sent for ${short_sha}."
