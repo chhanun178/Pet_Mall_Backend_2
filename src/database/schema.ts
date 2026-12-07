@@ -4,6 +4,7 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -50,6 +51,12 @@ export const customerProfiles = pgTable('customer_profiles', {
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
+});
+
+export const shoppingStates = pgTable('customer_shopping_states', {
+  userId: uuid('user_id').primaryKey().references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+  revision: integer('revision').notNull(),
+  data: jsonb('data').notNull(),
 });
 
 export const vendorProfiles = pgTable('vendor_profiles', {
@@ -285,6 +292,7 @@ export const emailOtpCodesRelations = relations(emailOtpCodes, ({ one }) => ({
 }));
 
 export const schema = {
+  shoppingStates,
   users,
   customerProfiles,
   vendorProfiles,

@@ -302,6 +302,28 @@ export class ProductsService {
     page,
     pageSize,
   }: PublicProductQueryDto) {
+    if (this.isMemoryMode) {
+      const demo = await this.authRepo.findUserByEmail('partner@happypaws.shop');
+      if (demo?.isActive && demo.vendorProfile?.vendorStatus === 'ACTIVE') {
+        await this.requireActiveVendorInMemory(demo.id);
+      }
+      const scope = (await Promise.all([...this.memoryProducts.values()].map(row => this.publicMemoryProduct(row))))
+        .filter(row => row !== null)
+        .filter(row => (type === 'all' || row.type === type) &&
+          (!petType || petType === 'all' || row.petType === 'all' || row.petType === petType));
+      const term = search.toLowerCase();
+      const filtered = scope.filter(row => (!category || category === row.category) &&
+        [row.name, row.subtitle, row.description, row.category].some(value => value.toLowerCase().includes(term)));
+      filtered.sort((a, b) => {
+        if (sort === 'price_asc' && a.priceCents !== b.priceCents) return a.priceCents - b.priceCents;
+        if (sort === 'price_desc' && a.priceCents !== b.priceCents) return b.priceCents - a.priceCents;
+        return b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id);
+      });
+      const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)));
+      const items = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+        .map(({ createdAt: _date, description: _description, petType: _pet, ...item }) => item);
+      return { items, categories: [...new Set(scope.map(row => row.category))].sort(), total: filtered.length, page: currentPage, pageSize };
+    }
     return this.db.transaction(
       async (tx) => {
         const catalog = this.publicCatalog(tx);
@@ -372,7 +394,23 @@ export class ProductsService {
     );
   }
 
+  private async publicMemoryProduct(row: ProductRow) {
+    if (!row.isActive) return null;
+    const seller = await this.authRepo.findUserById(row.vendorId);
+    if (!seller?.isActive || seller.role !== 'VENDOR' || seller.vendorProfile?.vendorStatus !== 'ACTIVE') return null;
+    const { id, name, subtitle, description, category, petType, type, priceCents, createdAt, imagePath } = row;
+    return this.withImageUrl({ id, name, subtitle, description, category, petType, type, priceCents, createdAt,
+      imagePath, inStock: row.stock > 0, sellerName: seller.vendorProfile.storeName });
+  }
+
   async getPublic(id: string) {
+    if (this.isMemoryMode) {
+      const row = this.memoryProducts.get(id);
+      const product = row && await this.publicMemoryProduct(row);
+      if (!product) throw new NotFoundException('Product not found.');
+      const { createdAt: _date, ...detail } = product;
+      return detail;
+    }
     const db = this.db;
     const catalog = this.publicCatalog(db);
     const [row] = await db.select().from(catalog).where(eq(catalog.id, id));

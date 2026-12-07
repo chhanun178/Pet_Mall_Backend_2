@@ -164,10 +164,12 @@ npm run dev          # Runs on http://localhost:3000
 - **Customer Portal (Mobile, Tablet & Desktop responsive):**
   - Login: `/auth/login` (or `/login`)
   - Register: `/auth/register` (or `/register`)
+  - Visitors can browse the marketplace at `/` or `/marketplace`. Saving a cart or wishlist change prompts customer registration or sign-in and resumes that change after authentication.
+  - Apply `supabase/migrations/005_customer_shopping_states.sql` for account-backed shopping data.
   - Profile: `/profile`
 - **Vendor Partner Portal (Desktop-Only UI `>= 1024px`, Login-Only):**
   - Login: `/auth/login` → **Vendor Partner** tab (public vendor registration is intentionally disabled; accounts are provisioned by Pet Mall Admin via `POST /api/v1/auth/admin/vendors`).
-  - Dashboard: `/`, `/products`, `/orders`, `/sales`, `/analytics`
+  - Dashboard: `/vendor/dashboard`, `/products`, `/orders`, `/sales`, `/analytics`
   - On screens narrower than `1024px`, Vendor login and Vendor dashboard routes show `VendorDesktopNotice.vue`.
 
 ### D. Using Auth in Nuxt Components & Pages
@@ -199,6 +201,7 @@ When the backend starts against a fresh database, `AuthService.onModuleInit()` s
 | :--- | :--- | :--- | :--- |
 | **Customer** | `customer@petmall.com` | `PetLover2026!` | Login via Customer tab |
 | **Vendor Partner** | `partner@happypaws.shop` | `VendorPass2026!` | Desktop UI only (`Happy Paws Boutique`) |
+| **Vendor Partner** | `partner@willowgrooming.shop` | Set `WILLOW_VENDOR_INITIAL_PASSWORD` before first startup | Desktop UI only (`Willow Grooming Studio`) |
 | **Admin** | `admin@petmall.com` | `AdminPass2026!` | Used to call `POST /api/v1/auth/admin/vendors` |
 
 ---

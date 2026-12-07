@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ShoppingController } from './shopping.controller.js';
 import { AuthController } from './auth.controller.js';
 import { AuthRepository } from './auth.repository.js';
 import { AuthService } from './auth.service.js';
@@ -8,7 +9,7 @@ import { RolesGuard } from './guards/roles.guard.js';
 import { OtpMailerService } from './otp-mailer.service.js';
 
 @Module({
-  controllers: [AuthController],
+  controllers: [AuthController, ShoppingController],
   providers: [
     AuthRepository,
     OtpMailerService,

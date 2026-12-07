@@ -10,7 +10,11 @@ describe('Pet Mall Auth (e2e)', () => {
   const sentOtps = new Map<string, string>();
   const sentResetOtps = new Map<string, string>();
 
+  const willowPassword = crypto.randomUUID();
+
   beforeAll(async () => {
+    vi.stubEnv('WILLOW_VENDOR_INITIAL_PASSWORD', willowPassword);
+    vi.stubEnv('DATABASE_URL', '');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -39,6 +43,7 @@ describe('Pet Mall Auth (e2e)', () => {
 
   afterAll(async () => {
     await app.close();
+    vi.unstubAllEnvs();
   });
 
   it('requires Customer OTP verification on registration before issuing tokens and /me', async () => {
@@ -101,6 +106,47 @@ describe('Pet Mall Auth (e2e)', () => {
       .expect(200);
 
     expect(meRes.body.user.email).toBe(email);
+  });
+
+  it('allows guests to browse listings and details before registering', async () => {
+    const server = app.getHttpServer();
+    const list = await request(server).get('/api/v1/products?type=product&petType=dogs').expect(200);
+    expect(list.body.items.length).toBeGreaterThan(0);
+    const item = list.body.items[0];
+    expect(item.costCents).toBeUndefined();
+    const detail = await request(server).get('/api/v1/products/' + item.id).expect(200);
+    expect(detail.body.sellerName).toBe('Happy Paws Boutique');
+  });
+
+  it('keeps shopping data private and rejects stale writes', async () => {
+    const server = app.getHttpServer();
+    const path = '/api/v1/customer/shopping';
+    const login = async (email: string, password: string, expectedRole: string) => {
+      const res = await request(server).post('/api/v1/auth/login')
+        .send({ email, password, expectedRole }).expect(200);
+      return 'Bearer ' + res.body.accessToken;
+    };
+    await request(server).get(path).expect(401);
+    const customer = await login('customer@petmall.com', 'PetLover2026!', 'CUSTOMER');
+    const email = 'shopping-isolation@example.com';
+    await request(server).post('/api/v1/auth/register')
+      .send({ fullName: 'Second shopper', email, password: 'Password123' }).expect(201);
+    const verified = await request(server).post('/api/v1/auth/verify-otp')
+      .send({ email, otp: sentOtps.get(email) }).expect(200);
+    const other = 'Bearer ' + verified.body.accessToken;
+    const vendor = await login('partner@willowgrooming.shop', willowPassword, 'VENDOR');
+    await request(server).get('/api/v1/auth/vendor/dashboard-summary')
+      .set('Authorization', vendor).expect(200).expect(res => expect(res.body.storeName).toBe('Willow Grooming Studio'));
+    const data = { items: [], savedForLater: [], favorites: [], followed: ['boutique'],
+      coupon: '', notes: 'Ring bell', privateWishlist: true, fulfillment: 'pickup' };
+    await request(server).put(path).send({ revision: 0, data }).expect(401);
+    await request(server).put(path).set('Authorization', vendor).send({ revision: 0, data }).expect(403);
+    await request(server).put(path).set('Authorization', customer)
+      .send({ revision: 0, data: { ...data, items: [{}] } }).expect(400);
+    await request(server).put(path).set('Authorization', customer).send({ revision: 0, data }).expect(200);
+    await request(server).put(path).set('Authorization', customer).send({ revision: 0, data }).expect(409);
+    await request(server).get(path).set('Authorization', customer).expect(200, { revision: 1, data });
+    await request(server).get(path).set('Authorization', other).expect(200, { revision: 0, data: null });
   });
 
   it('rejects public Vendor registration route (404)', async () => {

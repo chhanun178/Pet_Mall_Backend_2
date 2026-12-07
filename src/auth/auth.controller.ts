@@ -176,7 +176,7 @@ export class AuthController {
       const { refreshToken } =
         await this.authService.authenticateWithGoogleCode(code);
       this.setRefreshCookie(res, refreshToken);
-      return res.redirect(`${frontendUrl}/profile`);
+      return res.redirect(`${frontendUrl}/?oauth=complete`);
     } catch (error: unknown) {
       if (error instanceof ForbiddenException) {
         return res.redirect(`${frontendUrl}/auth/login?error=vendor_google_blocked`);

@@ -144,6 +144,23 @@ export class AuthService implements OnModuleInit {
       },
       {
         id: crypto.randomUUID(),
+        email: 'partner@willowgrooming.shop',
+        role: 'VENDOR',
+        authProvider: 'LOCAL',
+        isEmailVerified: true,
+        isActive: true,
+        passwordHash: bcrypt.hashSync(process.env.WILLOW_VENDOR_INITIAL_PASSWORD || crypto.randomUUID(), 10),
+        vendorProfile: {
+          ownerName: 'Sam Lee',
+          storeName: 'Willow Grooming Studio',
+          storeSlug: 'willow-grooming-studio',
+          businessCategory: 'GROOMING',
+          taxOrLicenseId: 'DEMO-WILLOW-2026',
+          vendorStatus: 'ACTIVE',
+        },
+      },
+      {
+        id: crypto.randomUUID(),
         email: 'admin@petmall.com',
         role: 'ADMIN',
         authProvider: 'LOCAL',
