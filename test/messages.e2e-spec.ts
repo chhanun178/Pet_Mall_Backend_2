@@ -65,6 +65,16 @@ describe('Customer <-> Vendor messaging (e2e, in-memory)', () => {
     expect(JSON.stringify(started.body)).not.toMatch(/customerId|vendorId|senderId/);
     const conversationId = started.body.id as string;
 
+    const notifications = '/api/v1/notifications';
+    const listAlerts = (token: string, filter = 'all') =>
+      http().get(notifications).query({ filter }).set('Authorization', `Bearer ${token}`).expect(200);
+
+    expect((await listAlerts(customerToken)).body.items).toEqual([]);
+    expect((await listAlerts(vendorToken, 'unread')).body).toMatchObject({
+      items: [{ conversationId, sender: 'Alex Rivera', preview: 'Is this lick-safe?', unread: true }],
+      hasMore: false,
+    });
+
     // Starting again reuses the same conversation.
     const again = await http()
       .post(`${root}/conversations`)
@@ -96,6 +106,17 @@ describe('Customer <-> Vendor messaging (e2e, in-memory)', () => {
       .send({ body: 'Yes, 100% food-grade.' })
       .expect(201);
     expect(reply.body.fromMe).toBe(true);
+
+    expect((await listAlerts(customerToken, 'unread')).body.items).toMatchObject([
+      { conversationId, sender: 'Happy Paws Boutique', preview: 'Yes, 100% food-grade.', unread: true },
+    ]);
+    expect((await listAlerts(vendorToken)).body.items[0]).toMatchObject({
+      preview: 'Is this lick-safe?', unread: false,
+    });
+    await http().post(`${notifications}/${conversationId}/read`)
+      .set('Authorization', `Bearer ${customerToken}`).expect(200);
+    expect((await listAlerts(customerToken, 'unread')).body.items).toEqual([]);
+    expect((await listAlerts(customerToken)).body.items[0].unread).toBe(false);
 
     // The vendor replying marks the thread read for the vendor.
     const vendorUnread = await http()
@@ -159,6 +180,11 @@ describe('Customer <-> Vendor messaging (e2e, in-memory)', () => {
       .set('Authorization', `Bearer ${outsider}`)
       .send({ body: 'hi' })
       .expect(404);
+    await http().get('/api/v1/notifications').expect(401);
+    await http().get('/api/v1/notifications').set('Authorization', `Bearer ${outsider}`)
+      .expect(200, { items: [], hasMore: false });
+    await http().post(`/api/v1/notifications/${own.body.id}/read`)
+      .set('Authorization', `Bearer ${outsider}`).expect(404);
     const outsiderInbox = await http()
       .get(`${root}/conversations`)
       .set('Authorization', `Bearer ${outsider}`)

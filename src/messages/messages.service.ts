@@ -146,6 +146,10 @@ export class MessagesService {
     return { readAt };
   }
 
+  async listNotifications(actor: AccessTokenPayload, unreadOnly: boolean, offset: number) {
+    return this.repo.listNotifications(actor.sub, this.participantRole(actor), unreadOnly, offset);
+  }
+
   async unreadCount(actor: AccessTokenPayload): Promise<{ unread: number }> {
     const role = this.participantRole(actor);
     return { unread: await this.repo.countUnread(actor.sub, role) };

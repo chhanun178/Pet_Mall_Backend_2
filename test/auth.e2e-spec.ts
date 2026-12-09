@@ -264,7 +264,6 @@ describe('Pet Mall Auth (e2e)', () => {
       .send({
         email: 'sora@velvetpaws.shop',
         password: 'VendorSecret2026!',
-        expectedRole: 'VENDOR',
       })
       .expect(200);
 

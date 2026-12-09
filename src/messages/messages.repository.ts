@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { AuthRepository } from '../auth/auth.repository.js';
 import { DrizzleService } from '../database/drizzle.service.js';
 import {
@@ -268,6 +268,51 @@ export class MessagesRepository {
       )
       .where(eq(conversations.id, conversationId));
     return now;
+  }
+
+  /** One alert per conversation, ordered by the most recent incoming message. */
+  async listNotifications(userId: string, role: ParticipantRole, unreadOnly: boolean, offset: number) {
+    const pageSize = 25;
+    const customer = role === 'CUSTOMER';
+    const db = this.db;
+    if (!db) {
+      const alerts = [];
+      for (const thread of this.memoryConversations.values()) {
+        if ((customer ? thread.customerId : thread.vendorId) !== userId) continue;
+        const latest = this.memoryMessages.get(thread.id)?.findLast(m => m.senderId !== userId);
+        if (!latest) continue;
+        const readAt = customer ? thread.customerLastReadAt : thread.vendorLastReadAt;
+        const unread = !readAt || latest.createdAt > readAt;
+        if (unreadOnly && !unread) continue;
+        const sender = await this.authRepo.findUserById(latest.senderId);
+        const name = customer ? sender?.vendorProfile?.storeName : sender?.customerProfile?.fullName;
+        alerts.push({ conversationId: thread.id, sender: name ?? (customer ? 'Store' : 'Customer'),
+          preview: latest.body.slice(0, 160), createdAt: latest.createdAt, unread });
+      }
+      alerts.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.conversationId.localeCompare(a.conversationId));
+      return { items: alerts.slice(offset, offset + pageSize), hasMore: alerts.length > offset + pageSize };
+    }
+
+    const latest = db.select({ body: messages.body, createdAt: messages.createdAt })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversations.id), ne(messages.senderId, userId)))
+      .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1).as('incoming');
+    const readAt = customer ? conversations.customerLastReadAt : conversations.vendorLastReadAt;
+    const unread = sql<boolean>`${latest.createdAt} > coalesce(${readAt}, 'epoch'::timestamptz)`;
+    const rows = await db.select({
+      conversationId: conversations.id,
+      sender: customer ? vendorProfiles.storeName : customerProfiles.fullName,
+      preview: sql<string>`left(${latest.body}, 160)`,
+      createdAt: latest.createdAt,
+      unread,
+    }).from(conversations)
+      .innerJoinLateral(latest, sql`true`)
+      .innerJoin(customerProfiles, eq(customerProfiles.userId, conversations.customerId))
+      .innerJoin(vendorProfiles, eq(vendorProfiles.userId, conversations.vendorId))
+      .where(and(eq(customer ? conversations.customerId : conversations.vendorId, userId), unreadOnly ? unread : undefined))
+      .orderBy(desc(latest.createdAt), desc(conversations.id))
+      .offset(offset).limit(pageSize + 1);
+    return { items: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
   }
 
   async countUnread(userId: string, role: ParticipantRole): Promise<number> {

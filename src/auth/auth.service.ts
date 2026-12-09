@@ -104,9 +104,9 @@ export class AuthService implements OnModuleInit {
 
   private async seedDemoAccounts(): Promise<void> {
     // Demo accounts have publicly known passwords (including an ADMIN):
-    // never create them in production unless explicitly requested.
+    // keep them confined to tests and explicitly configured local development.
     const optIn = process.env.SEED_DEMO_ACCOUNTS?.trim().toLowerCase();
-    if (optIn === 'false' || (isProduction() && optIn !== 'true')) {
+    if (isProduction() || (optIn !== 'true' && process.env.NODE_ENV !== 'test') || optIn === 'false') {
       return;
     }
 
@@ -497,7 +497,7 @@ export class AuthService implements OnModuleInit {
 
     if (dto.expectedRole && user.role !== dto.expectedRole) {
       throw new ForbiddenException(
-        `This account is registered as ${user.role}. Please use the ${user.role} tab.`,
+        `This account is registered as ${user.role}. Please check your account details.`,
       );
     }
 
