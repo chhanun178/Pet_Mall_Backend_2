@@ -65,6 +65,20 @@ The API is under `/api/v1/vendor/products` and uses the existing vendor access t
 
 To run the inventory integration test, point `PRODUCTS_TEST_DATABASE_URL` to a dedicated test database with the migrations applied, then run `npm run test:e2e`. The test exercises PostgreSQL and substitutes a local test double for Storage requests.
 
+### Customer Profile
+
+Apply [007_customer_profile.sql](supabase/migrations/007_customer_profile.sql) after migrations 001–006 in the team's Supabase SQL Editor. The profile requires PostgreSQL and reuses the existing account and customer profile records for the customer's name, phone, sign-in email, and join date. The migration creates private tables for pets, saved addresses, and customer order snapshots.
+
+The account avatar opens `/profile`. Customers can edit their name and phone, add or edit pets and addresses, and choose a default address. Customer order history and details read from `customer_orders`. A checkout or order ingestion service is still needed to populate those records in production. PetMall's vendor demo orders are independent of customer order history.
+
+Apply [008_customer_avatars.sql](supabase/migrations/008_customer_avatars.sql) to enable uploads from Edit Profile. It creates a private `customer-avatars` bucket and stores each customer's photo reference in PostgreSQL. The existing `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` settings are used for storage. Supported images are JPEG, PNG, and WebP up to 2 MB.
+
+Apply [009_pet_photos.sql](supabase/migrations/009_pet_photos.sql) to enable optional photos in Add Pet and Edit Pet. Pet photos use the same private bucket, accepted formats, and size limit as profile photos.
+
+Auto-refills require a subscription and delivery service. Saved payment methods require a payment provider with a hosted customer flow. Both sections display an unavailable state until their integrations exist.
+
+Run `PROFILE_TEST_DATABASE_URL=<dedicated-test-db-url> npm run test:e2e -- test/customer-profile.e2e-spec.ts` against a disposable database with migrations 001–009 applied. This exercises account isolation, validation, persistence, photo uploads, order reads, and concurrent address creation.
+
 ## Deployment
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
