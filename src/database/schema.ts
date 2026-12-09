@@ -2,6 +2,7 @@ import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -59,6 +60,94 @@ export const shoppingStates = pgTable('customer_shopping_states', {
   revision: integer('revision').notNull(),
   data: jsonb('data').notNull(),
 });
+
+export const customerAvatars = pgTable('customer_avatars', {
+  customerId: uuid('customer_id')
+    .primaryKey()
+    .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+  objectKey: text('object_key').notNull(),
+});
+
+export const customerPets = pgTable(
+  'customer_pets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    species: text('species').notNull(),
+    breed: text('breed').notNull().default(''),
+    birthDate: date('birth_date'),
+    photoKey: text('photo_key'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('idx_customer_pets_owner').on(table.customerId, table.createdAt)],
+);
+
+export const customerAddresses = pgTable(
+  'customer_addresses',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    recipient: text('recipient').notNull(),
+    line1: text('line_1').notNull(),
+    line2: text('line_2').notNull().default(''),
+    city: text('city').notNull(),
+    region: text('region').notNull().default(''),
+    postalCode: text('postal_code').notNull().default(''),
+    country: text('country').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_customer_addresses_owner').on(table.customerId, table.createdAt),
+    uniqueIndex('uq_customer_addresses_default')
+      .on(table.customerId)
+      .where(sql`${table.isDefault}`),
+  ],
+);
+
+export interface CustomerOrderItem {
+  name: string;
+  quantity: number;
+  lineTotalCents: number;
+}
+
+export type CustomerOrderStatus =
+  | 'pending'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
+
+export const customerOrders = pgTable(
+  'customer_orders',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customerProfiles.userId, { onDelete: 'cascade' }),
+    orderNumber: text('order_number').notNull().unique(),
+    status: text('status').$type<CustomerOrderStatus>().notNull(),
+    totalCents: integer('total_cents').notNull(),
+    items: jsonb('items').$type<CustomerOrderItem[]>().notNull().default([]),
+    placedAt: timestamp('placed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_customer_orders_recent').on(table.customerId, table.placedAt.desc(), table.id.desc()),
+    check(
+      'customer_orders_status_check',
+      sql`${table.status} in ('pending', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded')`,
+    ),
+    check('customer_orders_total_check', sql`${table.totalCents} >= 0`),
+    check('customer_orders_items_check', sql`jsonb_typeof(${table.items}) = 'array'`),
+  ],
+);
 
 export const vendorProfiles = pgTable('vendor_profiles', {
   userId: uuid('user_id')
@@ -409,6 +498,10 @@ export const schema = {
   shoppingStates,
   users,
   customerProfiles,
+  customerAvatars,
+  customerPets,
+  customerAddresses,
+  customerOrders,
   vendorProfiles,
   products,
   refreshSessions,
